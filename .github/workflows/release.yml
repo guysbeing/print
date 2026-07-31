@@ -2,10 +2,10 @@ name: Release Build
 
 on:
   push:
-    # 仅匹配 1.2.3 或 1.2.3-beta1 这样的 tag，例如 1.0.0、2.3.4-beta2
+    # GitHub Actions 的 tags 为 glob，不是正则；需能匹配 1.0.15、1.0.15-beta6
     tags:
-      - "[0-9]+.[0-9]+.[0-9]+"
-      - "[0-9]+.[0-9]+.[0-9]+-beta[0-9]+"
+      - "*.*.*"
+      - "*.*.*-beta*"
 
 permissions: write-all
 
