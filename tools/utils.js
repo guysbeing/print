@@ -135,6 +135,15 @@ const schema = {
     type: "string",
     default: "",
   },
+  /**
+   * 静默打印缩放模式，对齐浏览器打印「适配/适合纸张」：
+   * fit 始终适配纸张；shrink 仅缩小过大页面；noscale 不缩放
+   */
+  printScale: {
+    type: "string",
+    enum: ["fit", "shrink", "noscale"],
+    default: "fit",
+  },
   disabledGpu: {
     type: "boolean",
     default: false,
@@ -146,6 +155,36 @@ const schema = {
 };
 
 const store = new Store({ schema });
+
+const PRINT_SCALE_MODES = ["fit", "shrink", "noscale"];
+
+/**
+ * @description: 解析静默打印缩放模式（调用方显式 scale 字符串优先，否则用本地配置，默认 fit）
+ * @param {object} [data] 打印参数
+ * @returns {"fit"|"shrink"|"noscale"}
+ */
+function resolvePrintScale(data = {}) {
+  if (typeof data.scale === "string" && PRINT_SCALE_MODES.includes(data.scale)) {
+    return data.scale;
+  }
+  const stored = store.get("printScale");
+  return PRINT_SCALE_MODES.includes(stored) ? stored : "fit";
+}
+
+/**
+ * @description: 解析 Electron printToPDF 的数值缩放（与打印机 fit/shrink/noscale 字符串区分）
+ * @param {object} [data] 打印参数
+ * @returns {number}
+ */
+function resolvePdfRenderScale(data = {}) {
+  if (typeof data.pdfScale === "number") {
+    return data.pdfScale;
+  }
+  if (typeof data.scale === "number") {
+    return data.scale;
+  }
+  return 1;
+}
 
 /**
  * @description: 获取当前系统 IP 地址
@@ -866,4 +905,7 @@ module.exports = {
   getCurrentPrintStatusByName,
   getMachineId,
   showAboutDialog,
+  resolvePrintScale,
+  resolvePdfRenderScale,
+  PRINT_SCALE_MODES,
 };

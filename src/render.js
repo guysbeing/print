@@ -6,8 +6,11 @@ const path = require("path");
 const { Jimp } = require("jimp");
 const dayjs = require("dayjs");
 
-const { store, getCurrentPrintStatusByName } = require("../tools/utils");
+const { store, getCurrentPrintStatusByName, resolvePdfRenderScale, resolvePrintScale } = require("../tools/utils");
 const db = require("../tools/database");
+const { printPdf } = require("./pdf-print");
+const os = require("os");
+const { v7: uuidv7 } = require("uuid");
 
 // 这是 1920 * 1080 屏幕常规工作区域尺寸
 let windowWorkArea = {
@@ -259,7 +262,7 @@ function printToPDF(event, data) {
       landscape: data.landscape ?? false, // 横向打印
       displayHeaderFooter: data.displayHeaderFooter ?? false, // 显示页眉页脚
       printBackground: data.printBackground ?? true, // 打印背景色
-      scale: data.scale ?? 1, // 渲染比例 默认 1
+      scale: resolvePdfRenderScale(data), // 渲染比例（数值，与打印机 scale 字符串区分）
       pageSize: data.pageSize,
       margins: data.margins, // 边距
       pageRanges: data.pageRanges, // 打印页数范围
@@ -392,6 +395,87 @@ async function printFun(event, data) {
     );
   };
 
+  const printerScale = resolvePrintScale(data);
+  // Windows 下 fit/shrink 走 PDF 打印机缩放，对齐浏览器「适配」
+  const usePdfFit =
+    process.platform === "win32" &&
+    data.scaleFactor == null &&
+    (printerScale === "fit" || printerScale === "shrink");
+
+  /**
+   * @description: 结束渲染打印任务
+   * @returns {void}
+   */
+  const finishRenderPrintTask = () => {
+    RENDER_RUNNER_DONE[data.taskId]();
+    delete RENDER_RUNNER_DONE[data.taskId];
+  };
+
+  // fit/shrink 走 PDF 打印机缩放，对齐浏览器「适配」
+  if (usePdfFit) {
+    const pdfPath = path.join(
+      store.get("pdfPath") || os.tmpdir(),
+      "hiprint",
+      dayjs().format(`YYYY_MM_DD HH_mm_ss_`) + `${uuidv7()}.pdf`,
+    );
+    fs.mkdirSync(path.dirname(pdfPath), { recursive: true });
+    RENDER_WINDOW.webContents
+      .printToPDF({
+        landscape: data.landscape ?? false,
+        displayHeaderFooter: data.displayHeaderFooter ?? false,
+        printBackground: data.printBackground ?? true,
+        scale: resolvePdfRenderScale(data),
+        pageSize: data.pageSize,
+        margins: data.margins ?? { marginType: "none" },
+        pageRanges: data.pageRanges,
+        headerTemplate: data.headerTemplate,
+        footerTemplate: data.footerTemplate,
+        preferCSSPageSize: data.preferCSSPageSize ?? false,
+      })
+      .then((pdfData) => {
+        fs.writeFileSync(pdfPath, pdfData);
+        return printPdf(
+          pdfPath,
+          deviceName,
+          Object.assign({}, data, { scale: printerScale }),
+        );
+      })
+      .then(() => {
+        console.log(
+          `${data.replyId ? "中转服务" : "插件端"} ${socket?.id} 模板 【${
+            data.templateId
+          }】 打印成功，打印类型 JSON→PDF(${printerScale})，打印机：${deviceName}，页数：${
+            data.pageNum
+          }`,
+        );
+        logPrintResult("success");
+        socket &&
+          socket.emit("render-print-success", {
+            msg: "打印成功",
+            templateId: data.templateId,
+            replyId: data.replyId,
+          });
+      })
+      .catch((err) => {
+        const errorMessage =
+          err && err.message ? err.message : err ? String(err) : "打印失败";
+        console.log(
+          `${data.replyId ? "中转服务" : "插件端"} ${socket?.id} 模板 【${
+            data.templateId
+          }】 打印失败，打印类型 JSON→PDF，打印机：${deviceName}，原因：${errorMessage}`,
+        );
+        logPrintResult("failed", errorMessage);
+        socket &&
+          socket.emit("render-print-error", {
+            msg: errorMessage,
+            templateId: data.templateId,
+            replyId: data.replyId,
+          });
+      })
+      .finally(finishRenderPrintTask);
+    return;
+  }
+
   // 打印 详见https://www.electronjs.org/zh/docs/latest/api/web-contents
   RENDER_WINDOW.webContents.print(
     {
@@ -445,10 +529,7 @@ async function printFun(event, data) {
           });
         }
       }
-      // 通过 taskMap 调用 task done 回调
-      RENDER_RUNNER_DONE[data.taskId]();
-      // 删除 task
-      delete RENDER_RUNNER_DONE[data.taskId];
+      finishRenderPrintTask();
     },
   );
 }

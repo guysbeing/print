@@ -5,7 +5,12 @@ const path = require("path");
 const os = require("os");
 const fs = require("fs");
 const { printPdf, printPdfBlob } = require("./pdf-print");
-const { store, getCurrentPrintStatusByName } = require("../tools/utils");
+const {
+  store,
+  getCurrentPrintStatusByName,
+  resolvePrintScale,
+  resolvePdfRenderScale,
+} = require("../tools/utils");
 const db = require("../tools/database");
 const dayjs = require("dayjs");
 const { v7: uuidv7 } = require("uuid");
@@ -132,9 +137,15 @@ function initPrintEvent() {
       );
     };
 
-    // pdf 打印
-    let isPdf = data.type && `${data.type}`.toLowerCase() === "pdf";
-    if (isPdf) {
+    const printerScale = resolvePrintScale(data);
+    const pdfPrintData = Object.assign({}, data, { scale: printerScale });
+
+    /**
+     * @description: 通过 printToPDF + PDF 打印机输出（支持 fit/shrink，对齐浏览器「适配」）
+     * @param {string} printTypeLog 日志中的打印类型
+     * @returns {void}
+     */
+    const printHtmlViaPdf = (printTypeLog) => {
       const pdfPath = path.join(
         store.get("pdfPath") || os.tmpdir(),
         "hiprint",
@@ -148,7 +159,7 @@ function initPrintEvent() {
           landscape: data.landscape ?? false, // 横向打印
           displayHeaderFooter: data.displayHeaderFooter ?? false, // 显示页眉页脚
           printBackground: data.printBackground ?? true, // 打印背景色
-          scale: data.scale ?? 1, // 渲染比例 默认 1
+          scale: resolvePdfRenderScale(data), // 渲染比例（数值，与打印机 scale 字符串区分）
           pageSize: data.pageSize,
           margins: data.margins ?? {
             marginType: "none",
@@ -160,63 +171,72 @@ function initPrintEvent() {
         })
         .then((pdfData) => {
           fs.writeFileSync(pdfPath, pdfData);
-          printPdf(pdfPath, deviceName, data)
-            .then(() => {
-              console.log(
-                `${data.replyId ? "中转服务" : "插件端"} ${socket.id} 模板 【${
-                  data.templateId
-                }】 打印成功，打印类型：PDF，打印机：${deviceName}，页数：${
-                  data.pageNum
-                }`,
-              );
-              if (socket) {
-                const result = {
-                  msg: "打印成功",
-                  templateId: data.templateId,
-                  replyId: data.replyId,
-                };
-                socket.emit("successs", result); // 兼容 vue-plugin-hiprint 0.0.56 之前包
-                socket.emit("success", result);
-              }
-              logPrintResult("success");
-            })
-            .catch((err) => {
-              console.log(
-                `${data.replyId ? "中转服务" : "插件端"} ${socket.id} 模板 【${
-                  data.templateId
-                }】 打印失败，打印类型：PDF，打印机：${deviceName}，原因：${
-                  err.message
-                }`,
-              );
-              socket &&
-                socket.emit("error", {
-                  msg: "打印失败: " + err.message,
-                  templateId: data.templateId,
-                  replyId: data.replyId,
-                });
-              logPrintResult("failed", err.message);
-            })
-            .finally(() => {
-              if (data.taskId) {
-                // 通过taskMap 调用 task done 回调
-                PRINT_RUNNER_DONE[data.taskId]();
-                // 删除 task
-                delete PRINT_RUNNER_DONE[data.taskId];
-              }
-              MAIN_WINDOW.webContents.send("printTask", PRINT_RUNNER.isBusy());
+          return printPdf(pdfPath, deviceName, pdfPrintData);
+        })
+        .then(() => {
+          console.log(
+            `${data.replyId ? "中转服务" : "插件端"} ${socket?.id} 模板 【${
+              data.templateId
+            }】 打印成功，打印类型：${printTypeLog}，缩放：${printerScale}，打印机：${deviceName}，页数：${
+              data.pageNum
+            }`,
+          );
+          if (socket) {
+            const result = {
+              msg: "打印成功",
+              templateId: data.templateId,
+              replyId: data.replyId,
+            };
+            socket.emit("successs", result); // 兼容 vue-plugin-hiprint 0.0.56 之前包
+            socket.emit("success", result);
+          }
+          logPrintResult("success");
+        })
+        .catch((err) => {
+          const errorMessage =
+            err && err.message ? err.message : err ? String(err) : "打印失败";
+          console.log(
+            `${data.replyId ? "中转服务" : "插件端"} ${socket?.id} 模板 【${
+              data.templateId
+            }】 打印失败，打印类型：${printTypeLog}，打印机：${deviceName}，原因：${errorMessage}`,
+          );
+          socket &&
+            socket.emit("error", {
+              msg: "打印失败: " + errorMessage,
+              templateId: data.templateId,
+              replyId: data.replyId,
             });
+          logPrintResult("failed", errorMessage);
+        })
+        .finally(() => {
+          if (data.taskId) {
+            PRINT_RUNNER_DONE[data.taskId]();
+            delete PRINT_RUNNER_DONE[data.taskId];
+          }
+          MAIN_WINDOW.webContents.send("printTask", PRINT_RUNNER.isBusy());
         });
+    };
+
+    // pdf 打印；Windows 下 HTML 在 fit/shrink 时也走 PDF，以对齐浏览器「适配」
+    let isPdf = data.type && `${data.type}`.toLowerCase() === "pdf";
+    const htmlNeedsFit =
+      process.platform === "win32" &&
+      !data.type &&
+      data.scaleFactor == null &&
+      (printerScale === "fit" || printerScale === "shrink");
+    if (isPdf || htmlNeedsFit) {
+      printHtmlViaPdf(isPdf ? "PDF" : `HTML→PDF(${printerScale})`);
       return;
     }
     // url_pdf 打印
     const isUrlPdf = data.type && `${data.type}`.toLowerCase() === "url_pdf";
     if (isUrlPdf) {
-      printPdf(data.pdf_path, deviceName, data)
+      printPdf(data.pdf_path, deviceName, pdfPrintData)
         .then(() => {
           console.log(
             `${data.replyId ? "中转服务" : "插件端"} ${socket.id} 模板 【${
               data.templateId
-            }】 打印成功，打印类型：URL_PDF，打印机：${deviceName}，页数：${
+            }】 打印成功，打印类型：URL_PDF，缩放：${printerScale}，打印机：${deviceName}，页数：${
               data.pageNum
             }`,
           );
@@ -234,20 +254,21 @@ function initPrintEvent() {
           logPrintResult("success");
         })
         .catch((err) => {
-             const errorMessage = err && err.message ? err.message : (err ? String(err) : '地址错误');
-  console.log(
-    `${data.replyId ? "中转服务" : "插件端"} ${socket.id} 模板 【${
-      data.templateId
-    }】 打印失败，打印类型：URL_PDF，打印机：${deviceName}，原因：${errorMessage}`,
-  );
-  socket &&
-    socket.emit("error", {
-      msg: "打印失败: " + errorMessage,
-      templateId: data.templateId,
-      replyId: data.replyId,
-    });
-  logPrintResult("failed", errorMessage);
-})
+          const errorMessage =
+            err && err.message ? err.message : err ? String(err) : "地址错误";
+          console.log(
+            `${data.replyId ? "中转服务" : "插件端"} ${socket.id} 模板 【${
+              data.templateId
+            }】 打印失败，打印类型：URL_PDF，打印机：${deviceName}，原因：${errorMessage}`,
+          );
+          socket &&
+            socket.emit("error", {
+              msg: "打印失败: " + errorMessage,
+              templateId: data.templateId,
+              replyId: data.replyId,
+            });
+          logPrintResult("failed", errorMessage);
+        })
         .finally(() => {
           if (data.taskId) {
             // 通过 taskMap 调用 task done 回调
@@ -272,11 +293,11 @@ function initPrintEvent() {
           }】 打印失败，原因：${errorMsg}`,
         );
         socket &&
-        socket.emit("error", {
-          msg: errorMsg,
-          templateId: data.templateId,
-          replyId: data.replyId,
-        });
+          socket.emit("error", {
+            msg: errorMsg,
+            templateId: data.templateId,
+            replyId: data.replyId,
+          });
         logPrintResult("failed", errorMsg);
         if (data.taskId) {
           PRINT_RUNNER_DONE[data.taskId]();
@@ -287,12 +308,12 @@ function initPrintEvent() {
       }
       let pdfBlob = data.pdf_blob;
       delete data.pdf_blob;
-      printPdfBlob(pdfBlob, deviceName, data)
+      printPdfBlob(pdfBlob, deviceName, pdfPrintData)
         .then(() => {
           console.log(
             `${data.replyId ? "中转服务" : "插件端"} ${socket.id} 模板 【${
               data.templateId
-            }】 打印成功，打印类型：BLOB_PDF，打印机：${deviceName}，页数：${
+            }】 打印成功，打印类型：BLOB_PDF，缩放：${printerScale}，打印机：${deviceName}，页数：${
               data.pageNum
             }`,
           );
@@ -318,11 +339,11 @@ function initPrintEvent() {
             }`,
           );
           socket &&
-          socket.emit("error", {
-            msg: "打印失败: " + err.message,
-            templateId: data.templateId,
-            replyId: data.replyId,
-          });
+            socket.emit("error", {
+              msg: "打印失败: " + err.message,
+              templateId: data.templateId,
+              replyId: data.replyId,
+            });
           logPrintResult("failed", err.message);
         })
         .finally(() => {
@@ -337,6 +358,7 @@ function initPrintEvent() {
       return;
     }
     // 打印 详见https://www.electronjs.org/zh/docs/latest/api/web-contents
+    // noscale 或调用方显式传了 scaleFactor 时走 HTML 直打
     PRINT_WINDOW.webContents.print(
       {
         silent: data.silent ?? true, // 静默打印

@@ -184,6 +184,7 @@
               logPath: "",
               pdfPath: "",
               defaultPrinter: "",
+              printScale: "fit",
             },
             // 预制的版本，解决部分内网无法获取新版本的问题
             versions: [
@@ -481,6 +482,19 @@
                     clearable: true,
                   },
                   options: this.printerList,
+                  display: this.setTab === "advancedSet",
+                },
+                {
+                  label: "静默打印缩放",
+                  prop: "printScale",
+                  is: "el-select",
+                  tips: "对齐浏览器打印「适配」；调用方可传 scale 覆盖。fit 始终适配，shrink 仅缩小过大页，noscale 不缩放（HTML 直打）",
+                  optionIs: "el-option",
+                  options: [
+                    { value: "fit", label: "fit（适配纸张，默认）" },
+                    { value: "shrink", label: "shrink（仅缩小过大页）" },
+                    { value: "noscale", label: "noscale（不缩放）" },
+                  ],
                   display: this.setTab === "advancedSet",
                 },
                 {
